@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Link dashboard</title>
+<style>
+  :root {
+    --paper: #f1f4f2; --panel: #ffffff; --ink: #15231f; --muted: #5d6e68;
+    --line: #d3dcd7; --accent: #2a3fd1; --accent-soft: #dfe3fa; --danger: #b3261e;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.5 var(--sans); }
+  header { padding: 28px 32px 8px; }
+  h1 { margin: 0; font-size: 26px; letter-spacing: -0.01em; }
+  header p { margin: 4px 0 0; color: var(--muted); }
+  main { display: grid; grid-template-columns: minmax(300px, 380px) 1fr; gap: 24px; padding: 20px 32px 48px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 20px; }
+  h2 { margin: 0 0 12px; font-size: 16px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+  input { width: 100%; padding: 9px 10px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+  input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  button { margin-top: 14px; padding: 9px 14px; border: 0; border-radius: 6px; background: var(--accent);
+           color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  button.quiet { background: transparent; color: var(--danger); padding: 4px 8px; margin: 0; font-weight: 500; }
+  #msg { margin-top: 10px; min-height: 1.4em; font-size: 14px; }
+  #msg.error { color: var(--danger); }
+  ul { list-style: none; margin: 0; padding: 0; }
+  .link { display: block; width: 100%; text-align: left; background: none; color: inherit; border: 0;
+          border-top: 1px solid var(--line); border-radius: 0; margin: 0; padding: 10px 4px; font-weight: 400; }
+  .link[aria-current="true"] { background: var(--accent-soft); }
+  .code { font-family: var(--mono); font-weight: 600; }
+  .dest { display: block; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .count { float: right; font-variant-numeric: tabular-nums; }
+  .totals { display: flex; gap: 32px; margin-bottom: 8px; }
+  .totals b { display: block; font-size: 34px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .totals span { color: var(--muted); font-size: 13px; }
+  svg { width: 100%; height: 190px; display: block; }
+  .bar { fill: var(--accent); }
+  .axis { fill: var(--muted); font-size: 11px; }
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; margin-top: 18px; }
+  .split li { display: flex; justify-content: space-between; padding: 4px 0; border-top: 1px solid var(--line); }
+  .empty { color: var(--muted); }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; padding: 16px; } header { padding: 20px 16px 0; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Link dashboard</h1>
+  <p>Shorten a link, then watch who clicks it.</p>
+</header>
+<main>
+  <div>
+    <section>
+      <h2>New short link</h2>
+      <label for="url">Destination URL</label>
+      <input id="url" type="url" placeholder="https://example.com/a/very/long/path" required>
+      <div class="row">
+        <div><label for="alias">Custom alias (optional)</label><input id="alias" placeholder="spring-sale"></div>
+        <div><label for="days">Expires in days</label><input id="days" type="number" min="1" placeholder="never"></div>
+      </div>
+      <button id="create">Create short link</button>
+      <div id="msg" role="status"></div>
+    </section>
+    <section style="margin-top:24px">
+      <h2>Your links</h2>
+      <ul id="links"><li class="empty">No links yet. Create one above.</li></ul>
+    </section>
+  </div>
+  <section id="detail">
+    <h2 id="detail-title">All links, last 30 days</h2>
+    <div class="totals">
+      <div><b id="t-clicks">0</b><span>clicks</span></div>
+      <div><b id="t-links">0</b><span id="t-label">active links</span></div>
+    </div>
+    <svg id="chart" viewBox="0 0 600 190" role="img" aria-label="Clicks per day"></svg>
+    <div class="split">
+      <div><h2 id="left-title">Top links</h2><ul id="left"></ul></div>
+      <div><h2>Devices</h2><ul id="devices"></ul></div>
+    </div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let selected = null;
+
+async function api(path, options) {
+  const res = await fetch(path, options);
+  if (!res.ok) {
+    let detail = res.statusText;
+    try { const body = await res.json(); detail = typeof body.detail === "string" ? body.detail : "Check your input"; } catch (e) {}
+    throw new Error(detail);
+  }
+  return res.status === 204 ? null : res.json();
+}
+
+function say(text, isError) { const m = $("msg"); m.textContent = text; m.className = isError ? "error" : ""; }
+
+function fillList(ul, rows, emptyText) {
+  ul.replaceChildren();
+  if (!rows.length) { const li = document.createElement("li"); li.className = "empty"; li.textContent = emptyText; ul.append(li); return; }
+  for (const [label, n] of rows) {
+    const li = document.createElement("li");
+    const a = document.createElement("span"); a.textContent = label;
+    const b = document.createElement("span"); b.textContent = n;
+    li.append(a, b); ul.append(li);
+  }
+}
+
+function drawChart(days) {
+  const svg = $("chart"); svg.replaceChildren();
+  const ns = "http://www.w3.org/2000/svg", W = 600, H = 190, pad = 22;
+  const max = Math.max(1, ...days.map((d) => d.clicks));
+  const slot = W / days.length;
+  days.forEach((d, i) => {
+    const h = Math.round(((H - pad - 6) * d.clicks) / max);
+    const r = document.createElementNS(ns, "rect");
+    r.setAttribute("class", "bar"); r.setAttribute("x", i * slot + 1.5); r.setAttribute("width", Math.max(2, slot - 3));
+    r.setAttribute("y", H - pad - h); r.setAttribute("height", Math.max(h, d.clicks ? 2 : 0));
+    const t = document.createElementNS(ns, "title"); t.textContent = d.day + ": " + d.clicks + " clicks"; r.append(t); svg.append(r);
+  });
+  [[0, days[0]], [days.length - 1, days[days.length - 1]]].forEach(([i, d], k) => {
+    const t = document.createElementNS(ns, "text"); t.setAttribute("class", "axis");
+    t.setAttribute("y", H - 6); t.setAttribute("x", k ? W : 0); t.setAttribute("text-anchor", k ? "end" : "start");
+    t.textContent = d.day; svg.append(t);
+  });
+}
+
+async function showDetail() {
+  if (selected) {
+    const s = await api("/api/links/" + encodeURIComponent(selected) + "/stats");
+    $("detail-title").textContent = "/" + s.code + ", last 30 days";
+    $("t-clicks").textContent = s.total_clicks; $("t-links").textContent = s.top_referrers.length; $("t-label").textContent = "referrers";
+    drawChart(s.clicks_by_day);
+    $("left-title").textContent = "Referrers";
+    fillList($("left"), s.top_referrers.map((r) => [r.label, r.clicks]), "No clicks yet");
+    fillList($("devices"), s.devices.map((r) => [r.label, r.clicks]), "No clicks yet");
+  } else {
+    const s = await api("/api/stats/summary");
+    $("detail-title").textContent = "All links, last 30 days";
+    $("t-clicks").textContent = s.total_clicks; $("t-links").textContent = s.total_links; $("t-label").textContent = "active links";
+    drawChart(s.clicks_by_day);
+    $("left-title").textContent = "Top links";
+    fillList($("left"), s.top_links.map((r) => ["/" + r.code, r.clicks]), "No clicks yet");
+    fillList($("devices"), s.devices.map((r) => [r.label, r.clicks]), "No clicks yet");
+  }
+}
+
+async function loadLinks() {
+  const data = await api("/api/links?limit=50");
+  const ul = $("links"); ul.replaceChildren();
+  if (!data.items.length) { const li = document.createElement("li"); li.className = "empty"; li.textContent = "No links yet. Create one above."; ul.append(li); return; }
+  for (const l of data.items) {
+    const li = document.createElement("li");
+    const b = document.createElement("button"); b.className = "link";
+    b.setAttribute("aria-current", String(l.code === selected));
+    const n = document.createElement("span"); n.className = "count"; n.textContent = l.total_clicks;
+    const c = document.createElement("span"); c.className = "code"; c.textContent = "/" + l.code;
+    const d = document.createElement("span"); d.className = "dest"; d.textContent = l.long_url;
+    b.append(n, c, d);
+    b.addEventListener("click", () => { selected = selected === l.code ? null : l.code; refresh(); });
+    li.append(b); ul.append(li);
+  }
+}
+
+async function refresh() {
+  try { await Promise.all([loadLinks(), showDetail()]); } catch (e) { say(e.message, true); }
+}
+
+$("create").addEventListener("click", async () => {
+  const body = { url: $("url").value.trim() };
+  if ($("alias").value.trim()) body.custom_alias = $("alias").value.trim();
+  if ($("days").value) body.expires_in_days = Number($("days").value);
+  try {
+    const link = await api("/api/shorten", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    say("Created " + link.short_url);
+    $("url").value = ""; $("alias").value = ""; $("days").value = "";
+    selected = link.code; refresh();
+  } catch (e) { say(e.message, true); }
+});
+
+refresh();
+setInterval(refresh, 10000);
+</script>
+</body>
+</html>
